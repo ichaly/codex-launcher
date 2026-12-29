@@ -2,6 +2,7 @@ package com.github.x0x0b.codexlauncher.actions
 
 import com.github.x0x0b.codexlauncher.http.HttpTriggerService
 import com.github.x0x0b.codexlauncher.settings.CodexLauncherSettings
+import com.github.x0x0b.codexlauncher.settings.options.WinShell
 import com.github.x0x0b.codexlauncher.terminal.CodexTerminalManager
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
@@ -18,6 +19,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.util.IconLoader
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.vfs.VfsUtilCore
 import javax.swing.Icon
 
@@ -73,13 +75,14 @@ class LaunchCodexAction : AnAction(DEFAULT_TEXT, DEFAULT_DESCRIPTION, null), Dum
                 )
             }
 
-            val workingDirectory = if (settings.state.useSelectedModuleDirectory) {
+            val wsl = SystemInfo.isWindows && settings.state.winShell == WinShell.WSL
+            val workingDirectory = if (settings.state.useSelectedModuleDirectory && !wsl) {
                 resolveModuleDirectory(project, event, baseDir)
             } else {
                 baseDir
             }
             val command = buildCommand(settings.getArgs(port, workingDirectory))
-            terminalManager.launch(baseDir, command)
+            terminalManager.launch(baseDir, command, workingDirectory)
             logger.info("Codex UI launched with working directory: $workingDirectory")
         } catch (t: Throwable) {
             logger.error("Failed to launch Codex UI", t)

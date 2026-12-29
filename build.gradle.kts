@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.github.ichaly"
-version = "1.1.28"
+version = "1.1.29"
 
 repositories {
     mavenCentral()
@@ -37,7 +37,7 @@ intellijPlatform {
         }
 
         changeNotes = """
-            Fix Add to Codex UI so the selected Codex terminal is activated and receives keyboard focus after context is inserted.
+            Open terminal file links in the current IDE project, including external files, Unicode paths and unique module matches. Navigate to a line and column after the editor loads. Avoid treating version numbers as files and prevent duplicate link clicks in classic terminals.
         """.trimIndent()
     }
     pluginVerification {

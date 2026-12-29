@@ -28,7 +28,7 @@ class CodexTerminalManager(private val project: Project) {
      * Launches a new Codex UI terminal for the given command.
      * @throws Throwable when terminal creation or command execution fails.
      */
-    fun launch(baseDir: String, command: String) {
+    fun launch(baseDir: String, command: String, workingDirectory: String) {
         val terminalManager = terminalManager()
         val terminalName = nextCodexTerminalName(terminalManager)
 
@@ -36,6 +36,7 @@ class CodexTerminalManager(private val project: Project) {
         try {
             widget = createTerminalWidget(terminalManager, baseDir, terminalName)
             val content = markCodexTerminal(terminalManager, widget, terminalName)
+            project.getService(TerminalPathLinks::class.java).attach(widget.component, workingDirectory)
             if (!sendCommandToTerminal(widget, command)) {
                 throw IllegalStateException("Failed to execute Codex command")
             }
@@ -131,7 +132,7 @@ class CodexTerminalManager(private val project: Project) {
 
                 invokeMethod(toolWindow, "activate", Runnable {
                     try {
-                        invokeMethod(terminal.widget, "requestFocus")
+                        terminal.widget.requestFocus()
                     } catch (focusError: Throwable) {
                         logger.warn("Failed to request focus for Codex UI terminal", focusError)
                     }

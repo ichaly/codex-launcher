@@ -1,6 +1,6 @@
 # Codex UI - IntelliJ Plugin
 
-[![Version](https://img.shields.io/badge/version-1.1.28-blue.svg)](https://github.com/ichaly/codex-launcher/releases)
+[![Version](https://img.shields.io/badge/version-1.1.29-blue.svg)](https://github.com/ichaly/codex-launcher/releases)
 [![IntelliJ IDEA](https://img.shields.io/badge/IntelliJ%20IDEA-2024.2+-orange.svg)](https://www.jetbrains.com/idea/)
 
 <img width="800" alt="The screenshot of Codex UI." src="https://github.com/user-attachments/assets/4ee3fbd8-e384-4672-94c6-e4e9041a8e0d" />
@@ -15,6 +15,7 @@ Codex UI is an **unofficial** IntelliJ IDEA plugin that keeps the OpenAI Codex C
 
 - **One-click launch** from the toolbar or Tools menu
 - **Integrated terminal** that opens a dedicated "Codex UI" tab in the project or selected module
+- **File links** in classic and editor-based terminals: Cmd+Click (macOS) or Ctrl+Click (Windows/Linux) a path, Markdown link or rendered link label. The terminal handles HTTP(S) links. Classic terminals keep link clicks local. Use ./ for ambiguous filenames such as version numbers. Files open in the current project when an editor is available, otherwise in the system default app. Resolve relative paths from the Codex launch directory, then try a unique match under project content roots. Quote inline paths with spaces. Supported positions include <code>:line</code>, <code>:line:column</code> and <code>#L12C3</code>.
 - **Completion notifications** after Codex CLI finishes processing the current run
 - **Automatic file opening** for files updated by Codex
 - **Built-in MCP server pairing** with guided setup for IntelliJ's MCP server (2025.2+)
