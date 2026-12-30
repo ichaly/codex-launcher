@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.github.ichaly"
-version = "1.1.29"
+version = "1.1.30"
 
 repositories {
     mavenCentral()
@@ -37,7 +37,7 @@ intellijPlatform {
         }
 
         changeNotes = """
-            Open terminal file links in the current IDE project, including external files, Unicode paths and unique module matches. Navigate to a line and column after the editor loads. Avoid treating version numbers as files and prevent duplicate link clicks in classic terminals.
+            Avoid duplicate terminal tab names after closing or restoring sessions. Show a hand cursor and open verified file links and HTTP(S) URLs with one click. Recognize spaces in both folder and file names and check file existence in the background. Skip missing paths, directories, ambiguous module matches and Codex slash command suggestions.
         """.trimIndent()
     }
     pluginVerification {

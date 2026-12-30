@@ -1,21 +1,23 @@
 package com.github.x0x0b.codexlauncher.terminal
 
+import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.readAction
-import com.intellij.openapi.editor.ScrollType
-import com.intellij.openapi.fileEditor.TextEditorWithPreview
-import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.EditorKind
+import com.intellij.openapi.editor.ScrollType
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.editor.event.EditorFactoryEvent
 import com.intellij.openapi.editor.event.EditorFactoryListener
 import com.intellij.openapi.editor.event.EditorMouseEvent
+import com.intellij.openapi.editor.event.EditorMouseEventArea
 import com.intellij.openapi.editor.event.EditorMouseListener
+import com.intellij.openapi.editor.event.EditorMouseMotionListener
+import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.editor.markup.EffectType
 import com.intellij.openapi.editor.markup.HighlighterLayer
 import com.intellij.openapi.editor.markup.HighlighterTargetArea
@@ -23,7 +25,9 @@ import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.fileEditor.TextEditorWithPreview
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
@@ -32,6 +36,7 @@ import com.intellij.openapi.wm.WindowManager
 import com.intellij.ui.JBColor
 import com.jediterm.terminal.ui.JediTermWidget
 import java.awt.Component
+import java.awt.Cursor
 import java.awt.Desktop
 import java.awt.Font
 import java.awt.Point
@@ -44,13 +49,21 @@ import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 
 /** Bind both normal and alternate terminal buffers, including editors created after launch. */
 @Service(Service.Level.PROJECT)
 internal class TerminalPathLinks(private val project: Project, private val scope: CoroutineScope) :
     EditorFactoryListener, Disposable {
+    private val probes = scope + Dispatchers.IO.limitedParallelism(4)
+    private data class Probe(val path: Path?, val time: Long)
+    private val cache = object : LinkedHashMap<Pair<String, String>, Probe>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, Probe>) = size > 512
+    }
+
     private val directoryKey = Any()
     private val listeners = mutableMapOf<Editor, HierarchyListener>()
     private val buffers = mutableMapOf<Editor, Buffer>()
@@ -64,7 +77,9 @@ internal class TerminalPathLinks(private val project: Project, private val scope
         component.putClientProperty(directoryKey, directory)
         if (component is JediTermWidget) {
             ClassicLinkClicks.install(component.terminalPanel)
-            component.addHyperlinkFilter(ClassicPathFilter { openLocal(directory, it) })
+            component.addAsyncHyperlinkFilter(
+                ClassicPathFilter(probes, { verify(directory, it) }, { BrowserUtil.browse(it) }) { openLocal(directory, it) },
+            )
             return
         }
         EditorFactory.getInstance().allEditors.forEach { editor ->
@@ -109,21 +124,31 @@ internal class TerminalPathLinks(private val project: Project, private val scope
     override fun dispose() = (listeners.keys + buffers.keys).forEach(::detach)
 
     private inner class Buffer(val editor: Editor, val directory: String) :
-        EditorMouseListener, DocumentListener, Disposable {
+        EditorMouseListener, EditorMouseMotionListener, DocumentListener, Disposable {
         private val document = editor.document
         private val marks = mutableMapOf<Pair<Int, Int>, RangeHighlighter>()
+        private var pending: Job? = null
+        private var targets = emptyMap<Pair<Int, Int>, TerminalLink.Destination>()
+        private var hand = false
+        private var pressed: TerminalLink.Destination? = null
         private val timer = Timer(60) { refresh() }.apply { isRepeats = false }
         private val blue = JBColor(0x0066CC, 0x65A9FF)
         private val attributes = TextAttributes(blue, null, blue, EffectType.LINE_UNDERSCORE, Font.PLAIN)
 
         init {
             editor.addEditorMouseListener(this, this)
+            editor.addEditorMouseMotionListener(this, this)
             document.addDocumentListener(this, this)
             editor.scrollingModel.addVisibleAreaListener({ schedule() }, this)
             refresh()
         }
 
-        override fun documentChanged(event: DocumentEvent) = schedule()
+        override fun documentChanged(event: DocumentEvent) {
+            targets = emptyMap()
+            pressed = null
+            setHand(false)
+            schedule()
+        }
 
         private fun schedule() {
             if (!timer.isRunning) timer.start()
@@ -142,44 +167,104 @@ internal class TerminalPathLinks(private val project: Project, private val scope
             val first = editor.xyToLogicalPosition(Point(0, area.y)).line.coerceAtLeast(0)
             val last = minOf(document.lineCount - 1, first + 300,
                 editor.xyToLogicalPosition(Point(0, area.y + area.height)).line + 1)
-            val stale = marks.keys.toMutableSet()
-            for (line in first..last) {
-                val text = lineText(line) ?: continue
-                if (text.none { it == '/' || it == '.' || it == '\\' }) continue
-                val base = document.getLineStartOffset(line)
-                for (link in TerminalLink.links(text)) {
-                    if (link.destination !is TerminalLink.Local) continue
-                    val key = base + link.start to base + link.end
-                    stale.remove(key)
-                    val old = marks[key]
-                    if (old != null && old.isValid && old.startOffset == key.first && old.endOffset == key.second) continue
-                    old?.dispose()
-                    marks[key] = editor.markupModel.addRangeHighlighter(
-                        key.first, key.second, HighlighterLayer.HYPERLINK + 1, attributes, HighlighterTargetArea.EXACT_RANGE,
-                    )
+            val stamp = document.modificationStamp
+            val lines = (first..last).mapNotNull { line ->
+                val text = lineText(line) ?: return@mapNotNull null
+                if (text.none { it == '/' || it == '.' || it == '\\' }) return@mapNotNull null
+                document.getLineStartOffset(line) to text
+            }
+            pending?.cancel()
+            pending = probes.launch {
+                val verified = mutableMapOf<Pair<Int, Int>, TerminalLink.Destination>()
+                for ((base, text) in lines) {
+                    val links = TerminalLink.verifiedLinks(text) { verify(directory, it) }
+                    for (link in links) {
+                        verified[base + link.start to base + link.end] = link.destination
+                    }
+                }
+                withContext(Dispatchers.EDT) {
+                    if (editor.isDisposed || project.isDisposed || document.modificationStamp != stamp) return@withContext
+                    targets = verified
+                    (marks.keys - verified.keys).forEach { marks.remove(it)?.dispose() }
+                    for (key in verified.keys) {
+                        val old = marks[key]
+                        if (old != null && old.isValid && old.startOffset == key.first && old.endOffset == key.second) continue
+                        old?.dispose()
+                        marks[key] = editor.markupModel.addRangeHighlighter(
+                            key.first, key.second, HighlighterLayer.HYPERLINK + 1, attributes, HighlighterTargetArea.EXACT_RANGE,
+                        )
+                    }
                 }
             }
-            stale.forEach { marks.remove(it)?.dispose() }
+        }
+
+        private fun targetAt(event: EditorMouseEvent): TerminalLink.Destination? {
+            if (!event.isOverText || event.area != EditorMouseEventArea.EDITING_AREA) return null
+            return targets.entries.firstOrNull { (range, _) ->
+                event.offset >= range.first && event.offset < range.second
+            }?.value
+        }
+
+        private fun setHand(active: Boolean) {
+            if (editor.isDisposed) return
+            if (active == hand && (!active || editor.contentComponent.cursor.type == Cursor.HAND_CURSOR)) return
+            hand = active
+            (editor as? EditorEx)?.setCustomCursor(this, if (active) Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else null)
+        }
+
+        override fun mouseMoved(event: EditorMouseEvent) = setHand(targetAt(event) != null)
+
+        override fun mouseExited(event: EditorMouseEvent) {
+            pressed = null
+            setHand(false)
+        }
+
+        override fun mouseDragged(event: EditorMouseEvent) {
+            pressed = null
+            setHand(false)
         }
 
         override fun mousePressed(event: EditorMouseEvent) {
             val mouse = event.mouseEvent
-            val follow = if (SystemInfo.isMac) mouse.isMetaDown else mouse.isControlDown
-            if (!follow || !SwingUtilities.isLeftMouseButton(mouse) || !event.isOverText || event.isConsumed) return
-            val line = document.getLineNumber(event.offset)
-            val text = lineText(line) ?: return
-            val link = TerminalLink.at(text, event.offset - document.getLineStartOffset(line)) ?: return
-            // The terminal already owns HTTP(S) navigation. Never open a second browser tab.
-            val local = link.destination as? TerminalLink.Local ?: return
+            pressed = if (!event.isConsumed && SwingUtilities.isLeftMouseButton(mouse) &&
+                !mouse.isPopupTrigger && !mouse.isShiftDown && !mouse.isAltDown) targetAt(event) else null
+        }
+
+        override fun mouseClicked(event: EditorMouseEvent) {
+            val target = pressed ?: return
+            pressed = null
+            val mouse = event.mouseEvent
+            if (event.isConsumed || mouse.clickCount != 1 || !SwingUtilities.isLeftMouseButton(mouse) ||
+                targetAt(event) != target) return
             event.consume()
-            openLocal(directory, local.path)
+            when (target) {
+                is TerminalLink.Local -> openLocal(directory, target.path)
+                is TerminalLink.Web -> BrowserUtil.browse(target.uri)
+            }
         }
 
         override fun dispose() {
+            setHand(false)
+            pending?.cancel()
             timer.stop()
             marks.values.forEach { it.dispose() }
             marks.clear()
         }
+    }
+
+    // Short-lived bounded results absorb repeated repaints. Never do I/O under the cache lock.
+    private suspend fun verify(directory: String, target: TerminalPath): TerminalPath? {
+        val key = directory to target.name
+        val cached = synchronized(cache) { cache[key] }
+        val path = if (cached != null && System.nanoTime() - cached.time < 750_000_000L) {
+            cached.path
+        } else {
+            val direct = target.resolve(directory) ?: return null
+            val found = if (Files.isRegularFile(direct)) direct else moduleMatches(target).singleOrNull()
+            synchronized(cache) { cache[key] = Probe(found, System.nanoTime()) }
+            found
+        }
+        return path?.let { target.copy(name = it.toString()) }
     }
 
     internal fun openLocal(
@@ -229,7 +314,7 @@ internal class TerminalPathLinks(private val project: Project, private val scope
         }
     }
 
-    // Only probe exact paths on click. Never walk the workspace or guess between duplicates.
+    // Probe exact paths only. Never walk the workspace or guess between duplicates.
     private suspend fun moduleMatches(target: TerminalPath): List<Path> {
         val relative = Path.of(target.name).normalize()
         if (relative.isAbsolute || relative.startsWith("..")) return emptyList()

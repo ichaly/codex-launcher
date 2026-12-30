@@ -20,20 +20,24 @@ import java.util.concurrent.CompletableFuture
 import javax.swing.JPanel
 
 class TerminalPathLinksTest : BasePlatformTestCase() {
-    fun testLateTerminalBufferTracksOutputWithoutHoverAndLeavesWebLinksAlone() {
+    fun testLateTerminalBufferTracksFilesAndWebLinks() {
         val root = JPanel()
-        project.getService(TerminalPathLinks::class.java).attach(root, project.basePath!!)
+        val dir = Files.createTempDirectory("links").toRealPath()
+        val file = Files.createFile(dir.resolve("示例文档.md"))
+        project.getService(TerminalPathLinks::class.java).attach(root, dir.toString())
         val factory = EditorFactory.getInstance()
         val document = factory.createDocument("• 预览 (http://127.0.0.1:4173/index?x=1)")
         val editor = factory.createEditor(document, project, EditorKind.CONSOLE)
         try {
             root.add(editor.component)
-            assertTrue(editor.markupModel.allHighlighters.isEmpty())
+            PlatformTestUtil.waitWithEventsDispatching("missing label and url", {
+                editor.markupModel.allHighlighters.size == 2
+            }, 5)
             WriteCommandAction.runWriteCommandAction(project) {
-                document.setText("  /Users/example/Desktop/示例文档-技术方案.md\n  docs/PROJECT_CONTEXT.md")
+                document.setText("  $file\n  示例文档.md:1\n  missing.md\n  $dir/missing.md\n  $dir")
             }
             PlatformTestUtil.waitWithEventsDispatching("missing persistent links", {
-                editor.markupModel.allHighlighters.size == 2
+                editor.markupModel.allHighlighters.size == 2 && editor.markupModel.allHighlighters.any { it.startOffset == 2 }
             }, 5)
             for (mark in editor.markupModel.allHighlighters) {
                 val style = mark.getTextAttributes(editor.colorsScheme)!!
@@ -44,10 +48,30 @@ class TerminalPathLinksTest : BasePlatformTestCase() {
                 document.setText("https://github.com/ichaly/codex-launcher")
             }
             PlatformTestUtil.waitWithEventsDispatching("stale local links", {
-                editor.markupModel.allHighlighters.isEmpty()
+                editor.markupModel.allHighlighters.singleOrNull()?.startOffset == 0
             }, 5)
         } finally {
             factory.releaseEditor(editor)
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    fun testClassicFiltersMissingFilesAndDirectoriesInMixedOutput() {
+        val dir = Files.createTempDirectory("local-links").toRealPath()
+        val widget = JediTermWidget(500, 10, DefaultSettingsProvider())
+        try {
+            Files.createFile(dir.resolve("real.md"))
+            project.getService(TerminalPathLinks::class.java).attach(widget.component, dir.toString())
+            val line = "$dir/missing.md missing.md $dir real.md:2"
+            val buffer = widget.terminalTextBuffer
+            buffer.writeString(0, 1, CharBuffer(line))
+            PlatformTestUtil.waitWithEventsDispatching("missing real link", {
+                buffer.getStyleAt(line.lastIndex, 0) is HyperlinkStyle
+            }, 5)
+            for (i in 0 until line.indexOf("real.md")) assertFalse(buffer.getStyleAt(i, 0) is HyperlinkStyle)
+        } finally {
+            widget.close()
+            dir.toFile().deleteRecursively()
         }
     }
 
@@ -62,6 +86,9 @@ class TerminalPathLinksTest : BasePlatformTestCase() {
             links.attach(widget.component, project.basePath!!)
             val cells = file.toString().map { if (it.code > 127) "$it\uE000" else it.toString() }.joinToString("")
             widget.terminalTextBuffer.writeString(0, 1, CharBuffer("  $cells"))
+            PlatformTestUtil.waitWithEventsDispatching("missing verified link", {
+                widget.terminalTextBuffer.getStyleAt(4, 0) is HyperlinkStyle
+            }, 5)
             val style = widget.terminalTextBuffer.getStyleAt(4, 0) as HyperlinkStyle
             style.linkInfo.navigate()
             PlatformTestUtil.waitWithEventsDispatching("classic link did not open", {
@@ -88,6 +115,9 @@ class TerminalPathLinksTest : BasePlatformTestCase() {
                 project.getService(TerminalPathLinks::class.java).attach(widget.component, root.resolve("other").toString())
                 fun navigate(row: Int, text: String, line: Int, column: Int) {
                     widget.terminalTextBuffer.writeString(0, row, CharBuffer(text))
+                    PlatformTestUtil.waitWithEventsDispatching("missing verified link", {
+                        widget.terminalTextBuffer.getStyleAt(3, row - 1) is HyperlinkStyle
+                    }, 5)
                     val style = widget.terminalTextBuffer.getStyleAt(3, row - 1) as HyperlinkStyle
                     style.linkInfo.navigate()
                     PlatformTestUtil.waitWithEventsDispatching("missing navigation for $text", {
@@ -112,6 +142,29 @@ class TerminalPathLinksTest : BasePlatformTestCase() {
     fun testExternalMarkdownWithoutLine() = checkLink(".md", "")
 
     fun testExternalTextWithLineAndColumn() = checkLink(".txt", ":2:3")
+
+    fun testSpacedImagePathRoutesIntact() {
+        val dir = Files.createTempDirectory("Desktop Pictures")
+        val fixture = Files.write(dir.resolve("Mac Blue.heic"), byteArrayOf(0, 1, 0, 2)).toRealPath()
+        val actual = java.nio.file.Path.of("/System/Library/Desktop Pictures/Mac Blue.heic")
+        val file = if (Files.isRegularFile(actual)) actual else fixture
+        val manager = FileEditorManager.getInstance(project)
+        try {
+            VfsRootAccess.allowRootAccess(testRootDisposable, file.toString())
+            val fallback = CompletableFuture<java.nio.file.Path>()
+            project.getService(TerminalPathLinks::class.java).openLocal(
+                project.basePath!!, TerminalPath.parse(file.toString())!!,
+            ) { fallback.complete(it) }
+            PlatformTestUtil.waitWithEventsDispatching("image routing timeout", {
+                fallback.isDone || manager.selectedFiles.any { it.toNioPath() == file }
+            }, 8)
+            println("HEIC routing: " + if (fallback.isDone) "external" else "IDE")
+            if (fallback.isDone) assertEquals(file, fallback.get())
+        } finally {
+            manager.openFiles.filter { it.toNioPath() == file }.forEach(manager::closeFile)
+            dir.toFile().deleteRecursively()
+        }
+    }
 
     fun testUnsupportedBinaryUsesSystemFallback() {
         val file = Files.createTempFile("unsupported", ".codexunknown").toRealPath()
@@ -152,12 +205,26 @@ class TerminalPathLinksTest : BasePlatformTestCase() {
             dispatch(MouseEvent.MOUSE_MOVED, modifier)
             assertEquals(count, editor.markupModel.allHighlighters.size)
             links.attach(editor.component, project.basePath!!)
-            assertEquals(count + 1, editor.markupModel.allHighlighters.size)
+            PlatformTestUtil.waitWithEventsDispatching("missing verified editor link", {
+                editor.markupModel.allHighlighters.size == count + 1
+            }, 5)
             dispatch(MouseEvent.MOUSE_MOVED, modifier)
             assertEquals(count + 1, editor.markupModel.allHighlighters.size)
             dispatch(MouseEvent.MOUSE_MOVED, modifier)
             assertEquals(count + 1, editor.markupModel.allHighlighters.size)
-            dispatch(MouseEvent.MOUSE_PRESSED, modifier)
+            dispatch(MouseEvent.MOUSE_MOVED, 0)
+            assertEquals(java.awt.Cursor.HAND_CURSOR, component.cursor.type)
+            component.cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.TEXT_CURSOR)
+            dispatch(MouseEvent.MOUSE_MOVED, 0)
+            assertEquals(java.awt.Cursor.HAND_CURSOR, component.cursor.type)
+            dispatch(MouseEvent.MOUSE_PRESSED, 0)
+            dispatch(MouseEvent.MOUSE_DRAGGED, InputEvent.BUTTON1_DOWN_MASK)
+            dispatch(MouseEvent.MOUSE_RELEASED, 0)
+            assertFalse(manager.selectedFiles.any { it.toNioPath() == path })
+            dispatch(MouseEvent.MOUSE_MOVED, 0)
+            dispatch(MouseEvent.MOUSE_PRESSED, 0)
+            dispatch(MouseEvent.MOUSE_RELEASED, 0)
+            dispatch(MouseEvent.MOUSE_CLICKED, 0)
             PlatformTestUtil.waitWithEventsDispatching("external file did not open", {
                 manager.selectedFiles.any { it.toNioPath() == path }
             }, 10)

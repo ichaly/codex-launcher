@@ -5,6 +5,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.terminal.ui.TerminalWidget
 import com.intellij.ui.content.Content
 
@@ -35,7 +36,7 @@ class CodexTerminalManager(private val project: Project) {
         var widget: TerminalWidget? = null
         try {
             widget = createTerminalWidget(terminalManager, baseDir, terminalName)
-            val content = markCodexTerminal(terminalManager, widget, terminalName)
+            val content = markCodexTerminal(terminalManager, widget)
             project.getService(TerminalPathLinks::class.java).attach(widget.component, workingDirectory)
             if (!sendCommandToTerminal(widget, command)) {
                 throw IllegalStateException("Failed to execute Codex command")
@@ -155,16 +156,21 @@ class CodexTerminalManager(private val project: Project) {
             as? com.intellij.openapi.wm.ToolWindow
     }
 
-    private fun nextCodexTerminalName(manager: Any): String {
-        val count = locateCodexTerminals(manager).size
-        return if (count == 0) "Codex UI" else "Codex UI (${count + 1})"
+    private fun nextCodexTerminalName(manager: Any, creating: Content? = null): String {
+        // A split terminal can have several widgets in one tab. Restored tabs may
+        // have no live widget yet, so prefer the actual terminal content list.
+        val contents = ToolWindowManager.getInstance(project).getToolWindow("Terminal")
+            ?.contentManager?.contents?.toList()
+            ?: locateCodexTerminals(manager).map { it.content }
+        return nextCodexTabTitle(contents, creating)
     }
 
-    private fun markCodexTerminal(manager: Any, widget: TerminalWidget, displayName: String): Content? {
+    private fun markCodexTerminal(manager: Any, widget: TerminalWidget): Content? {
         return try {
             managerContainer(manager, widget)?.also { content ->
                 content.putUserData(CODEX_TERMINAL_KEY, true)
-                content.displayName = displayName
+                // A restored tab may have appeared during session creation.
+                content.displayName = nextCodexTerminalName(manager, content)
             }
         } catch (t: Throwable) {
             logger.warn("Failed to tag Codex UI terminal metadata", t)
@@ -307,6 +313,20 @@ class CodexTerminalManager(private val project: Project) {
         } ?: error("Terminal manager method unavailable: $methodName")
         return method.invoke(target, *arguments)
     }
+}
+
+/** Reuse the first free title without renumbering existing sessions or changing custom names. */
+internal fun nextCodexTabTitle(contents: List<Content>, creating: Content? = null): String {
+    val occupied = HashSet<String>()
+    for (content in contents) {
+        if (content === creating) continue
+        content.displayName?.trim()?.let(occupied::add)
+        content.tabName?.trim()?.let(occupied::add)
+    }
+    if ("Codex UI" !in occupied) return "Codex UI"
+    var number = 2
+    while ("Codex UI ($number)" in occupied) number++
+    return "Codex UI ($number)"
 }
 
 internal fun Class<*>.findPublicMethod(methodName: String, vararg parameterTypes: Class<*>) =

@@ -48,6 +48,33 @@ class TerminalLinkTest {
     }
 
     @Test
+    fun slashCommandsAreNotPathsButRealFilesStillNavigate() {
+        for (text in listOf("› /re", "/review  inspect changes", "> /resume", "输入 /rename 或 /recap")) {
+            assertEquals(text, emptyList<TerminalLink>(), TerminalLink.links(text))
+            assertNull(TerminalLink.at(text, text.indexOf('/')))
+        }
+        for (path in listOf("/resume.md", "/review/notes.md", "/etc/hosts", "/My Files/test.md",
+            "/Users/example/中文 文件.md", "src/demo.kt", "README.md")) {
+            assertEquals(path, local(path, path).name)
+        }
+        assertEquals(53, local("/review/report.md:54:5", "report").line)
+        assertEquals("docs/demo.md", local("运行 /review 后查看 docs/demo.md", "demo").name)
+    }
+
+    @Test
+    fun verifyWholePathsBeforeSplittingMultipleLinks() = kotlinx.coroutines.runBlocking {
+        for (path in listOf("/System/Library/Desktop Pictures/Mac Blue.heic",
+            "C:\\Program Files\\Example Tools\\test image.png", "docs/中文 目录/开发 规则.md")) {
+            val text = "  $path  "
+            val link = TerminalLink.verifiedLinks(text) { it.takeIf { p -> p.name == path } }.single()
+            assertEquals(path, text.substring(link.start, link.end))
+        }
+        val files = listOf("/etc/hosts", "/tmp/test.txt")
+        val links = TerminalLink.verifiedLinks(files.joinToString(" ")) { it.takeIf { p -> p.name in files } }
+        assertEquals(files, links.map { (it.destination as TerminalLink.Local).path.name })
+    }
+
+    @Test
     fun ignoreInvalidSchemesAndLongLines() {
         for (s in listOf("javascript:alert(1)", "ftp://example.org", "file://remote/share/x",
             "https://", "http://[bad", "/tmp/a:0", "   ", "/".repeat(5000))) {

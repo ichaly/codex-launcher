@@ -25,8 +25,8 @@
         <h2>Features</h2>
         <ul>
           <li><b>One-click launch</b> from the toolbar or Tools menu</li>
-          <li><b>Integrated terminal</b> that opens a dedicated "Codex UI" tab in the project or selected module</li>
-          <li><b>File links</b> in classic and editor-based Codex terminals: Cmd/Ctrl+Click a local path to open it in the current editor or default application. Relative paths also support unique module matches. Line and column links navigate after editor loading.</li>
+          <li><b>Integrated terminal</b> that opens a dedicated "Codex UI" tab in the project or selected module. New tabs reuse the first available number without renaming existing sessions.</li>
+          <li><b>File links</b> in classic and editor-based Codex terminals: Hover for a hand cursor and single-click to open a verified file or HTTP(S) link. Relative paths also support unique module matches. Line and column links navigate after editor loading. Only verified files are highlighted. Directories and slash command suggestions are excluded.</li>
           <li><b>Completion notifications</b> after Codex CLI finishes processing the current run</li>
           <li><b>Automatic file opening</b> for files updated by Codex</li>
           <li><b>Built-in MCP server pairing</b> with guided setup for IntelliJ's MCP server (2025.2+)</li>
